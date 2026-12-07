@@ -78,7 +78,7 @@ public static class Patches
         }
         else
         {
-            list.Add(SilentUpdate(c, o, dry));
+            list.Add(SilentUpdate(c, dry));
             list.Add(UpdateMode(c, o, dry));
         }
 
@@ -552,30 +552,31 @@ public static class Patches
 
         return 2;
     }
-    // =======================================================================
-    // 4. 静默自动更新
-    // =======================================================================
-    static PatchOutcome SilentUpdate(Ctx c, PatchOptions o, bool dry)
+
+    static PatchOutcome SilentUpdate(Ctx c, bool dry)
     {
         const string id = "silent", title = "静默自动更新";
         try
         {
-            var m = c.Method("PCL.ModSecret", "UpdateStart", 2);
-            if (m.Parameters[0].ParameterType.FullName != "System.Boolean")
-                throw new PatchException("UpdateStart 首参不是 bool");
+            var paramCount = c.Asm.Name.Version == new Version(2, 99, 1, 1) ? 1 : 2;
+            var m = c.Method("PCL.ModSecret", "UpdateStart", paramCount);
+            if (!m.IsStatic || m.ReturnType.MetadataType != MetadataType.Void ||
+                m.Parameters[0].ParameterType.MetadataType != MetadataType.Boolean)
+                throw new PatchException("UpdateStart 不符合预期的静态 void 签名（首参 bool）");
 
-            var first = m.Body.Instructions[0];
-            if (first.OpCode == OpCodes.Ldarg_0 && first.Next?.OpCode == OpCodes.Brfalse && first.Next.Next?.OpCode == OpCodes.Ret)
-                return Ok(id, title, PatchState.Already, "已是空实现");
+            var first = Ctx.First(m);
+            var branch = first.Next;
+            if (first.OpCode == OpCodes.Ldarg_0 && branch?.OpCode == OpCodes.Brfalse &&
+                branch.Next?.OpCode == OpCodes.Ret && branch.Operand == branch.Next.Next)
+                return Ok(id, title, PatchState.Already, "静默调用已直接返回");
 
             if (dry) return Ok(id, title, PatchState.Applied, "可定位（方法入口插入 early-return）");
 
-            Ctx.InsertBeforeAll(m, first, new List<Instruction>
-            {
+            Ctx.InsertBeforeAll(m, first, [
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ret),
-            });
+            ]);
 
             return Ok(id, title, PatchState.Applied, "UpdateStart(silent: true) 直接返回");
         }
